@@ -9,7 +9,6 @@
 <meta name="theme-color" content="#111827">
 <title>STR Preform Sample Return</title>
 <script src="https://cdn.jsdelivr.net/npm/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.min.js"></script>
 <style>
   :root{--ok:#16a34a;--ng:#dc2626;--blue:#2563eb;--org:#ea580c;--mut:#6b7280}
   *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
@@ -91,10 +90,8 @@
         <div class="slot bk" id="slotBK"><div class="k">🧺 ตะกร้า Sampling</div><div class="v">—</div><div class="s">ยังไม่ได้สแกน</div></div>
         <div class="slot sp" id="slotSP"><div class="k">📍 ป้ายท้ายไลน์</div><div class="v">—</div><div class="s">ยังไม่ได้สแกน</div></div>
       </div>
-      <button class="btn btn-photo" id="photoBtn">📸 ถ่ายรูป QR (สำหรับ iPhone)</button>
-      <input type="file" id="photoIn" accept="image/*" capture="environment" style="display:none">
-      <div id="readerFile" style="display:none"></div>
-      <div class="hint">ถ่ายรูป QR ตะกร้า และป้ายท้ายไลน์ — ลำดับไหนก่อนก็ได้</div>
+      <button class="btn btn-cam" id="camBtn">📷 สแกน QR</button>
+      <div class="hint">สแกนตะกร้าและป้ายท้ายไลน์ — ลำดับไหนก่อนก็ได้</div>
     </div>
 
     <div class="card hidden" id="okCard">
@@ -121,6 +118,8 @@
   </section>
 </main>
 
+<div id="scanModal" class="hidden"><div id="scanTitle">สแกน QR</div><div id="reader"></div>
+  <button class="btn btn-ghost" id="scanCancel">ยกเลิก</button></div>
 <div id="ov" class="hidden"></div>
 <div id="busy" class="hidden"><div class="spin"></div></div>
 <div id="toast" class="hidden"></div>
@@ -131,7 +130,7 @@ const norm = s => String(s == null ? '' : s).replace(/\s+/g, '').toUpperCase();
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let M = null, S = { bk: null, sp: null, checked: false };
 
-/* ===== ตั้งค่า: วาง URL ของ Apps Script Web App (/exec) และ API KEY ให้ตรงกับ Code.gs ===== */
+/* ===== ตั้งค่า ===== */
 const API_URL = 'https://script.google.com/macros/s/AKfycbzJyXz1v_GM8sEDFJsuo22KdQ2X2KPp_bbtvc0jfI9zRKs_9m0BRiH_4KSDn7U1ZEPS/exec';
 const API_KEY = 'STR-PP-7429';
 
@@ -145,10 +144,10 @@ async function call(fn, ...a) {
   const q = new URLSearchParams(Object.assign({ key: API_KEY, t: Date.now() }, API_MAP[fn](...a)));
   let res;
   try { res = await fetch(API_URL + '?' + q.toString(), { method: 'GET', redirect: 'follow' }); }
-  catch (e) { throw new Error('เชื่อมต่อเซิร์ฟเวอร์ไม่ได้ — ตรวจสัญญาณเน็ต / API_URL / Deploy เป็น Anyone'); }
+  catch (e) { throw new Error('เชื่อมต่อเซิร์ฟเวอร์ไม่ได้ — ตรวจสัญญาณอินเทอร์เน็ต'); }
   let j;
   try { j = await res.json(); }
-  catch (e) { throw new Error('เซิร์ฟเวอร์ตอบกลับผิดรูปแบบ — ตรวจว่า Deploy เป็น "Anyone" และใช้ URL /exec ล่าสุด'); }
+  catch (e) { throw new Error('เซิร์ฟเวอร์ตอบกลับผิดรูปแบบ — ตรวจการ Deploy (Anyone / New version)'); }
   if (!j.ok) throw new Error(j.error || 'เกิดข้อผิดพลาด');
   return j.data;
 }
@@ -193,82 +192,16 @@ function openScanner() {
     () => {})
     .catch(e => {
       closeScanner();
-      setLiveOk(false);
-      alarm('เครื่องนี้เปิดกล้องสดไม่ได้', 'ระบบสลับเป็นโหมด <b>📸 ถ่ายรูป QR</b> ให้แล้ว<br>กดปุ่มสีเขียว แล้วถ่ายรูป QR ให้เต็มกรอบ');
+      alarm('เปิดกล้องไม่ได้', 'กรุณาอนุญาตให้ใช้กล้อง<br><small>iPhone: ตั้งค่า &gt; Safari &gt; กล้อง &gt; อนุญาต<br>และเปิดลิงก์ด้วย Safari (ไม่เปิดผ่าน LINE)</small>');
     });
 }
 
-/* ---------- โหมดถ่ายรูป (iPhone / in-app browser) ---------- */
-let liveOk = false;   // ใช้โหมดถ่ายรูปอย่างเดียว
-const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-// บน GitHub Pages ใช้กล้องสดได้ทั้ง iPhone และ Android (โหมดถ่ายรูปเป็นทางสำรอง)
-function setLiveOk(v) {
-  liveOk = v;
-  try { localStorage.setItem('srLiveCam', v ? '1' : '0'); } catch (e) {}
-  applyCamMode();
-}
-function applyCamMode() {
-  $('photoBtn').textContent = '📸 ถ่ายรูป QR';
-  $('photoBtn').style.fontSize = '22px';
-  $('photoBtn').style.padding = '22px';
-}
-applyCamMode();
-$('photoBtn').onclick =() => { if (needUser()) { $('photoIn').value = ''; $('photoIn').click(); } };
-$('photoIn').onchange = async e => {
-  const f = e.target.files && e.target.files[0];
-  if (!f) return;
-  busy(true);
-  try {
-    const text = await decodeQrFile(f);
-    busy(false);
-    if (!text) return alarm('อ่าน QR ไม่ได้', 'ถ่ายใหม่อีกครั้ง<br><small>• ถ่ายตรง ๆ ไม่เอียงมาก<br>• หลบแสงสะท้อนบนป้าย</small>');
-    beep(1500, 70);
-    onCode(norm(text));
-  } catch (err) {
-    busy(false);
-    alarm('อ่าน QR ไม่ได้', esc(errMsg(err)));
-  }
-};
-
-/** อ่าน QR จากรูป: ลองหลายความละเอียด + ครอปตรงกลาง (jsQR) แล้วค่อย fallback html5-qrcode */
-async function decodeQrFile(file) {
-  const img = await loadImg(file);
-  const W = img.naturalWidth || img.width, H = img.naturalHeight || img.height;
-  const c = document.createElement('canvas'), ctx = c.getContext('2d', { willReadFrequently: true });
-  const crops = [1, 0.6, 0.4];             // เต็มรูป, ครอปกลาง 60%, 40%
-  const sizes = [1600, 1100, 800];
-  if (typeof jsQR === 'function') {
-    for (const cr of crops) {
-      const sw = W * cr, sh = H * cr, sx = (W - sw) / 2, sy = (H - sh) / 2;
-      for (const max of sizes) {
-        const k = Math.min(1, max / Math.max(sw, sh));
-        c.width = Math.round(sw * k); c.height = Math.round(sh * k);
-        ctx.drawImage(img, sx, sy, sw, sh, 0, 0, c.width, c.height);
-        const d = ctx.getImageData(0, 0, c.width, c.height);
-        const r = jsQR(d.data, d.width, d.height, { inversionAttempts: 'attemptBoth' });
-        if (r && r.data) return r.data;
-      }
-    }
-  }
-  try {                                     // สำรอง
-    const fq = new Html5Qrcode('readerFile');
-    const t = await fq.scanFile(file, false);
-    try { fq.clear(); } catch (x) {}
-    return t;
-  } catch (x) { return ''; }
-}
-function loadImg(file) {
-  return new Promise((res, rej) => {
-    const img = new Image(), url = URL.createObjectURL(file);
-    img.onload = () => { URL.revokeObjectURL(url); res(img); };
-    img.onerror = () => { URL.revokeObjectURL(url); rej(new Error('เปิดรูปไม่ได้ (ลองตั้งกล้องเป็น "Most Compatible" / JPEG)')); };
-    img.src = url;
-  });
-}
 function closeScanner() {
   scanning = false; $('scanModal').classList.add('hidden');
   try { if (qr && qr.getState && qr.getState() === 2) qr.stop().catch(() => {}); } catch (e) {}
 }
+$('scanCancel').onclick = closeScanner;
+$('camBtn').onclick = openScanner;
 
 /* ---------- Main logic ---------- */
 function onCode(code) {
@@ -281,8 +214,7 @@ function onCode(code) {
   $('confirmBtn').disabled = false;
   render();
   if (S.bk && S.sp) check();
-  else if (liveOk) setTimeout(openScanner, 450);     // สแกนตัวที่ 2 ต่ออัตโนมัติ
-  else toast(S.bk ? 'ต่อไป: ถ่ายรูป QR ป้ายท้ายไลน์' : 'ต่อไป: ถ่ายรูป QR ตะกร้า');
+  else setTimeout(openScanner, 450);     // สแกนตัวที่ 2 ต่ออัตโนมัติ
 }
 
 function render(res) {
