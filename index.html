@@ -91,14 +91,10 @@
         <div class="slot bk" id="slotBK"><div class="k">🧺 ตะกร้า Sampling</div><div class="v">—</div><div class="s">ยังไม่ได้สแกน</div></div>
         <div class="slot sp" id="slotSP"><div class="k">📍 ป้ายท้ายไลน์</div><div class="v">—</div><div class="s">ยังไม่ได้สแกน</div></div>
       </div>
-      <button class="btn btn-cam" id="camBtn">📷 สแกน QR</button>
       <button class="btn btn-photo" id="photoBtn">📸 ถ่ายรูป QR (สำหรับ iPhone)</button>
       <input type="file" id="photoIn" accept="image/*" capture="environment" style="display:none">
       <div id="readerFile" style="display:none"></div>
-      <div class="hint">สแกนตะกร้าและป้ายท้ายไลน์ — ลำดับไหนก่อนก็ได้</div>
-      <div class="manual">
-        <input id="manualIn" placeholder="หรือพิมพ์ / ยิงบาร์โค้ด แล้วกด Enter" autocomplete="off">
-      </div>
+      <div class="hint">ถ่ายรูป QR ตะกร้า และป้ายท้ายไลน์ — ลำดับไหนก่อนก็ได้</div>
     </div>
 
     <div class="card hidden" id="okCard">
@@ -125,8 +121,6 @@
   </section>
 </main>
 
-<div id="scanModal" class="hidden"><div id="scanTitle">สแกน QR</div><div id="reader"></div>
-  <button class="btn btn-ghost" id="scanCancel">ยกเลิก</button></div>
 <div id="ov" class="hidden"></div>
 <div id="busy" class="hidden"><div class="spin"></div></div>
 <div id="toast" class="hidden"></div>
@@ -144,7 +138,7 @@ const API_KEY = 'STR-PP-7429';
 const API_MAP = {
   getMasterData: () => ({ api: 'master' }),
   checkPair:     (basket, point, user) => ({ api: 'check', basket, point, user }),
-  confirmReturn: (basket, point, qty, user, note) => ({ api: 'confirm', basket, point, qty, user, note }),
+  confirmReturn: (basket, point, qty, user, note, req) => ({ api: 'confirm', basket, point, qty, user, note, req }),
   getHistory:    (limit) => ({ api: 'history', limit })
 };
 async function call(fn, ...a) {
@@ -205,7 +199,7 @@ function openScanner() {
 }
 
 /* ---------- โหมดถ่ายรูป (iPhone / in-app browser) ---------- */
-let liveOk = true;
+let liveOk = false;   // ใช้โหมดถ่ายรูปอย่างเดียว
 const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 // บน GitHub Pages ใช้กล้องสดได้ทั้ง iPhone และ Android (โหมดถ่ายรูปเป็นทางสำรอง)
 function setLiveOk(v) {
@@ -214,9 +208,9 @@ function setLiveOk(v) {
   applyCamMode();
 }
 function applyCamMode() {
-  $('camBtn').classList.toggle('hidden', !liveOk);
-  $('photoBtn').textContent = liveOk ? '📸 ถ่ายรูป QR (ถ้าสแกนสดไม่ได้)' : '📸 ถ่ายรูป QR';
-  if (!liveOk) $('photoBtn').style.fontSize = '20px';
+  $('photoBtn').textContent = '📸 ถ่ายรูป QR';
+  $('photoBtn').style.fontSize = '22px';
+  $('photoBtn').style.padding = '22px';
 }
 applyCamMode();
 $('photoBtn').onclick =() => { if (needUser()) { $('photoIn').value = ''; $('photoIn').click(); } };
@@ -275,13 +269,6 @@ function closeScanner() {
   scanning = false; $('scanModal').classList.add('hidden');
   try { if (qr && qr.getState && qr.getState() === 2) qr.stop().catch(() => {}); } catch (e) {}
 }
-$('scanCancel').onclick = closeScanner;
-$('camBtn').onclick = openScanner;
-$('manualIn').addEventListener('keydown', e => {
-  if (e.key !== 'Enter') return;
-  e.preventDefault(); const v = norm(e.target.value); e.target.value = '';
-  if (v && needUser()) onCode(v);
-});
 
 /* ---------- Main logic ---------- */
 function onCode(code) {
@@ -289,8 +276,9 @@ function onCode(code) {
   if (!c) return alarm('ไม่รู้จัก QR นี้', `รหัส <b>${esc(code)}</b><br>ไม่มีในระบบ (ชีต Codes)`);
   if (c.kind === 'BASKET') S.bk = c; else if (c.kind === 'POINT') S.sp = c;
   else return alarm('ข้อมูล QR ไม่ถูกต้อง', `รหัส <b>${esc(code)}</b> ไม่ได้ระบุ Kind เป็น POINT/BASKET`);
-  S.checked = false;
+  S.checked = false; S.reqId = null;
   $('okCard').classList.add('hidden');
+  $('confirmBtn').disabled = false;
   render();
   if (S.bk && S.sp) check();
   else if (liveOk) setTimeout(openScanner, 450);     // สแกนตัวที่ 2 ต่ออัตโนมัติ
@@ -335,21 +323,29 @@ async function check() {
   finally { busy(false); }
 }
 
+let saving = false;
 $('confirmBtn').onclick = async () => {
+  if (saving) return;                                  // ชั้นที่ 3: กันกดซ้ำบนหน้าจอ
   const u = needUser(); if (!u) return;
   if (!S.checked) return toast('ยังไม่ได้ตรวจสอบ', 'err');
-  busy(true); $('confirmBtn').disabled = true;
+  saving = true; busy(true); $('confirmBtn').disabled = true;
+  if (!S.reqId) S.reqId = Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+  let done = false;
   try {
-    const r = await call('confirmReturn', S.bk.code, S.sp.code, $('qty').value, u, $('note').value.trim());
+    const r = await call('confirmReturn', S.bk.code, S.sp.code, $('qty').value, u, $('note').value.trim(), S.reqId);
+    done = true;
+    S.checked = false;
     beep(1400, 90); setTimeout(() => beep(1800, 120), 110);
-    overlay('ok', '✅ บันทึกแล้ว', `${esc(S.bk.line)} / ${esc(S.bk.size)} g<br><small>${esc(r.txnId)}</small>`, null, reset, 1500);
+    if (r.dup) overlay('ok', 'ℹ️ บันทึกไปแล้ว', `คู่นี้ถูกบันทึกไว้แล้ว${r.at ? ' เมื่อ ' + esc(r.at) : ''}<br>ไม่บันทึกซ้ำ<br><small>${esc(r.txnId)}</small>`, null, reset, 2000);
+    else overlay('ok', '✅ บันทึกแล้ว', `${esc(S.bk.line)} / ${esc(S.bk.size)} g<br><small>${esc(r.txnId)}</small>`, null, reset, 1500);
   } catch (e) { alarm('บันทึกไม่สำเร็จ', esc(errMsg(e))); }
-  finally { busy(false); $('confirmBtn').disabled = false; }
+  finally { busy(false); saving = false; if (!done) $('confirmBtn').disabled = false; }
 };
 
 function reset() {
-  S = { bk: null, sp: null, checked: false };
+  S = { bk: null, sp: null, checked: false, reqId: null };
   $('qty').value = ''; $('note').value = '';
+  $('confirmBtn').disabled = false;
   $('okCard').classList.add('hidden');
   render();
 }
